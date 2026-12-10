@@ -21,7 +21,7 @@ func (b *Broker) relayOutbox(ctx context.Context, conn *amqp.Connection) error {
 	if err != nil {
 		return fmt.Errorf("open outbox channel: %w", err)
 	}
-	defer ch.Close()
+	defer func() { _ = ch.Close() }()
 	if err := ch.Confirm(false); err != nil {
 		return fmt.Errorf("enable publisher confirms: %w", err)
 	}
@@ -36,7 +36,7 @@ func (b *Broker) relayOutbox(ctx context.Context, conn *amqp.Connection) error {
 		case <-ctx.Done():
 			return nil
 		case err := <-chClosed:
-			return fmt.Errorf("outbox channel closed: %v", err)
+			return closeError("outbox channel", err)
 		case <-time.After(delay):
 		}
 

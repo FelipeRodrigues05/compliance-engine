@@ -31,6 +31,7 @@ const (
 // Side tells which party of the movement a reason applies to.
 type Side string
 
+// Sides of a movement.
 const (
 	SideDebit  Side = "DEBIT"
 	SideCredit Side = "CREDIT"
@@ -143,7 +144,7 @@ type Policy struct {
 	Location *time.Location
 }
 
-// DefaultPolicy: 0-50 rejected, 51-80 manual review, 81-100 approved.
+// DefaultPolicy returns the bank's bands: 0-50 rejected, 51-80 manual review, 81-100 approved.
 func DefaultPolicy(loc *time.Location) Policy {
 	return Policy{RejectMax: 50, ReviewMax: 80, Location: loc}
 }

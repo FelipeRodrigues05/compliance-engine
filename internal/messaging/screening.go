@@ -20,7 +20,7 @@ func (b *Broker) serveScreening(ctx context.Context, conn *amqp.Connection) erro
 	if err != nil {
 		return fmt.Errorf("open reply channel: %w", err)
 	}
-	defer replies.Close()
+	defer func() { _ = replies.Close() }()
 	var replyMu sync.Mutex
 
 	return consume(ctx, conn, events.ScreeningQueue, b.cfg.ScreeningConcurrency, func(d amqp.Delivery) {

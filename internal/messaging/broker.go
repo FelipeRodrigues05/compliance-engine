@@ -97,7 +97,8 @@ func (b *Broker) session(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
-	defer conn.Close()
+	// Closing errors on the way out change nothing: the connection is gone either way.
+	defer func() { _ = conn.Close() }()
 	closed := conn.NotifyClose(make(chan *amqp.Error, 1))
 
 	if err := declareTopology(conn); err != nil {
@@ -118,12 +119,20 @@ func (b *Broker) session(ctx context.Context) error {
 	g.Go(func() error {
 		select {
 		case err := <-closed:
-			return fmt.Errorf("connection closed: %v", err)
+			return closeError("connection", err)
 		case <-gctx.Done():
 			return nil
 		}
 	})
 	return g.Wait()
+}
+
+// closeError describes a closed connection or channel. A nil err means a clean close.
+func closeError(what string, err *amqp.Error) error {
+	if err == nil {
+		return fmt.Errorf("%s closed", what)
+	}
+	return fmt.Errorf("%s closed: %w", what, err)
 }
 
 // declareTopology declares what this engine consumes. It is idempotent, and the bank
@@ -133,7 +142,7 @@ func declareTopology(conn *amqp.Connection) error {
 	if err != nil {
 		return fmt.Errorf("open topology channel: %w", err)
 	}
-	defer ch.Close()
+	defer func() { _ = ch.Close() }()
 
 	if err := ch.ExchangeDeclare(events.EventsExchange, amqp.ExchangeTopic, true, false, false, false, nil); err != nil {
 		return fmt.Errorf("declare %s: %w", events.EventsExchange, err)
@@ -169,7 +178,7 @@ func consume(ctx context.Context, conn *amqp.Connection, queue string, concurren
 	if err != nil {
 		return fmt.Errorf("open channel for %s: %w", queue, err)
 	}
-	defer ch.Close()
+	defer func() { _ = ch.Close() }()
 	if err := ch.Qos(concurrency*2, 0, false); err != nil {
 		return fmt.Errorf("set prefetch for %s: %w", queue, err)
 	}

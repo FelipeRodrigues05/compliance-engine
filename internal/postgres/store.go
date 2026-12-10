@@ -71,7 +71,8 @@ func (s *Store) Migrate(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("create migration lock: %w", err)
 	}
 	db := stdlib.OpenDBFromPool(s.pool)
-	defer db.Close()
+	// Closing the wrapper does not close the pool.
+	defer func() { _ = db.Close() }()
 
 	fsys, err := fs.Sub(migrations, "migrations")
 	if err != nil {
