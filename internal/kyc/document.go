@@ -10,6 +10,7 @@ import (
 // DocumentType is the kind of document a valid number turned out to be.
 type DocumentType string
 
+// Document types.
 const (
 	CPF  DocumentType = "CPF"
 	CNPJ DocumentType = "CNPJ"

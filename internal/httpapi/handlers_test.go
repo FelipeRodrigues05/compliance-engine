@@ -52,7 +52,7 @@ func (f *fakeService) GetScreening(context.Context, uuid.UUID) (postgres.Screeni
 	return postgres.Screening{}, compliance.ErrNotFound
 }
 
-func (f *fakeService) DecideReview(_ context.Context, id uuid.UUID, approve bool, reviewer, _ string) (postgres.Screening, error) {
+func (f *fakeService) DecideReview(_ context.Context, id uuid.UUID, _ bool, reviewer, _ string) (postgres.Screening, error) {
 	f.decided = append(f.decided, reviewer)
 	return postgres.Screening{ID: id}, nil
 }
@@ -77,7 +77,7 @@ func newTestHandler(svc Service) http.Handler {
 }
 
 func do(h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}

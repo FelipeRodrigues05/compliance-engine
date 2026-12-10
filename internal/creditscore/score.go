@@ -8,10 +8,12 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// Unverified is the score of a user without approved KYC.
+const Unverified = 300
+
 const (
-	Unverified = 300
-	base       = 400
-	maxScore   = 1000
+	base     = 400
+	maxScore = 1000
 
 	kycApprovedBonus      = 100
 	multipleAccountsBonus = 100
