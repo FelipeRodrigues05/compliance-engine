@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# The compliance-engine on its own. The bank's overlays (../backend/k8s/overlays) include
+# The compliance-engine on its own. The bank's overlays (nex-wallet/backend/k8s/overlays) include
 # this base, so `kubectl apply -k` deploys the bank and the engine together. They provide:
 #   - Secret compliance-engine-secrets: DATABASE_URL, AMQP_URL, JWT_SECRET (= the bank's)
 #   - the engine's own PostgreSQL (in-cluster for dev, managed for prod)
