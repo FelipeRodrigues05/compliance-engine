@@ -148,11 +148,19 @@ type ScreeningParty struct {
 	Balance         decimal.Decimal `json:"balance"`
 }
 
-// ScreeningRequest asks whether money may move. Debit, Credit or both are set.
-type ScreeningRequest struct {
+// ScreeningCredit is one recipient of a split payment and what it receives.
+type ScreeningCredit struct {
+	ScreeningParty
 	Amount decimal.Decimal `json:"amount"`
-	Debit  *ScreeningParty `json:"debit"`
-	Credit *ScreeningParty `json:"credit"`
+}
+
+// ScreeningRequest asks whether money may move. Debit, Credit or both are set; a split
+// payment sets Debit and Credits instead of Credit, and the credits add up to Amount.
+type ScreeningRequest struct {
+	Amount  decimal.Decimal   `json:"amount"`
+	Debit   *ScreeningParty   `json:"debit"`
+	Credit  *ScreeningParty   `json:"credit"`
+	Credits []ScreeningCredit `json:"credits,omitempty"`
 	// PreApprovalID names the held case whose analyst approval the bank is executing. It is
 	// used first among the pre-approvals for this exact movement, so an identical movement
 	// made in the meantime cannot consume it. It never approves a different movement.

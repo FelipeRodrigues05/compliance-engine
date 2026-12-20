@@ -101,21 +101,56 @@ func (h History) AverageDebit() decimal.Decimal {
 	return h.DebitTotal90d.Div(decimal.NewFromInt(int64(h.DebitCount90d)))
 }
 
-// Movement is money leaving Debit, arriving at Credit, or both (a transfer).
+// Movement is money leaving Debit, arriving at Credit, or both (a transfer). A split
+// payment has Debit and Credits instead of Credit: several recipients sharing Amount.
 type Movement struct {
-	Amount decimal.Decimal
-	Debit  *Party
-	Credit *Party
-	At     time.Time
+	Amount  decimal.Decimal
+	Debit   *Party
+	Credit  *Party
+	Credits []CreditLeg
+	At      time.Time
 }
+
+// CreditLeg is one recipient of a split payment and the part of the amount it receives.
+type CreditLeg struct {
+	Party  Party
+	Amount decimal.Decimal
+}
+
+// MaxCredits bounds the recipients of one split payment.
+const MaxCredits = 20
 
 // Validate reports a movement that cannot be scored.
 func (m Movement) Validate() error {
 	if !m.Amount.IsPositive() {
 		return fmt.Errorf("amount must be positive, got %s", m.Amount)
 	}
-	if m.Debit == nil && m.Credit == nil {
+	if m.Debit == nil && m.Credit == nil && len(m.Credits) == 0 {
 		return fmt.Errorf("movement has neither a debit nor a credit side")
+	}
+	if len(m.Credits) == 0 {
+		return nil
+	}
+	if m.Credit != nil {
+		return fmt.Errorf("movement has both credit and credits")
+	}
+	if len(m.Credits) > MaxCredits {
+		return fmt.Errorf("split payment has %d recipients, at most %d", len(m.Credits), MaxCredits)
+	}
+	total := decimal.Zero
+	seen := make(map[int64]bool, len(m.Credits))
+	for _, c := range m.Credits {
+		if !c.Amount.IsPositive() {
+			return fmt.Errorf("credit to account %d must be positive, got %s", c.Party.AccountID, c.Amount)
+		}
+		if seen[c.Party.AccountID] {
+			return fmt.Errorf("account %d appears twice among the credits", c.Party.AccountID)
+		}
+		seen[c.Party.AccountID] = true
+		total = total.Add(c.Amount)
+	}
+	if !total.Equal(m.Amount) {
+		return fmt.Errorf("credits add up to %s, not the amount %s", total, m.Amount)
 	}
 	return nil
 }
@@ -176,7 +211,7 @@ func (p Policy) Decide(score int) Decision {
 func (p Policy) Assess(m Movement) Assessment {
 	// Money moving between two accounts of the same person carries no AML or fraud risk
 	// of its own (savings, investments, the user's own transfers).
-	if m.Debit != nil && m.Credit != nil && m.Debit.UserID == m.Credit.UserID {
+	if m.Debit != nil && m.internal() {
 		return Assessment{
 			Score:    100,
 			Decision: Approved,
@@ -196,12 +231,38 @@ func (p Policy) Assess(m Movement) Assessment {
 		score = min(score, scoreOf(r))
 		reasons = append(reasons, r...)
 	}
+	// Each recipient of a split payment is scored on what it receives; the payer on the
+	// total, so splitting a payment does not slip it under the COAF threshold.
+	for _, c := range m.Credits {
+		r := creditReasons(c.Amount, c.Party, m.At)
+		for i := range r {
+			r[i].Detail = fmt.Sprintf("account %d: %s", c.Party.AccountID, r[i].Detail)
+		}
+		score = min(score, scoreOf(r))
+		reasons = append(reasons, r...)
+	}
 	// Largest penalty first: that is what an analyst reads first.
 	slices.SortStableFunc(reasons, func(a, b Reason) int { return b.Points - a.Points })
 	if reasons == nil {
 		reasons = []Reason{}
 	}
 	return Assessment{Score: score, Decision: p.Decide(score), Reasons: reasons}
+}
+
+// internal reports money that stays with the payer's owner: every recipient is the payer.
+func (m Movement) internal() bool {
+	if m.Credit != nil {
+		return m.Debit.UserID == m.Credit.UserID
+	}
+	if len(m.Credits) == 0 {
+		return false
+	}
+	for _, c := range m.Credits {
+		if c.Party.UserID != m.Debit.UserID {
+			return false
+		}
+	}
+	return true
 }
 
 func scoreOf(reasons []Reason) int {

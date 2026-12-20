@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +204,96 @@ func TestMovementValidate(t *testing.T) {
 	}
 	if err := (Movement{Amount: dec("10"), Credit: established(1)}).Validate(); err != nil {
 		t.Errorf("credit-only movement rejected: %v", err)
+	}
+}
+
+func split(debit *Party, legs ...CreditLeg) Movement {
+	total := decimal.Zero
+	for _, l := range legs {
+		total = total.Add(l.Amount)
+	}
+	return Movement{Amount: total, Debit: debit, Credits: legs, At: afternoon}
+}
+
+func leg(p *Party, amount string) CreditLeg { return CreditLeg{Party: *p, Amount: dec(amount)} }
+
+func reasonsOf(a Assessment, code string) []Reason {
+	var out []Reason
+	for _, r := range a.Reasons {
+		if r.Code == code {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestAssessSplitScoresThePayerOnTheTotal(t *testing.T) {
+	policy := DefaultPolicy(saoPaulo)
+	// R$12,000 split in three: no recipient reaches the COAF threshold, the payer does.
+	a := policy.Assess(split(established(1), leg(established(2), "4000"), leg(established(3), "4000"), leg(established(4), "4000")))
+
+	coaf := reasonsOf(a, ReasonCOAFThreshold)
+	if len(coaf) != 1 || coaf[0].Side != SideDebit {
+		t.Fatalf("COAF reasons = %+v, want one on the debit side", coaf)
+	}
+	if a.Decision == Approved && a.Score == 100 {
+		t.Fatalf("assessment = %+v, want the payer penalised for R$12,000", a)
+	}
+}
+
+func TestAssessSplitScoresEachRecipientOnWhatItReceives(t *testing.T) {
+	policy := DefaultPolicy(saoPaulo)
+	risky := established(3)
+	risky.KYCApproved = false
+
+	// R$1,200 to a recipient without KYC is material for that recipient.
+	a := policy.Assess(split(established(1), leg(established(2), "300"), leg(risky, "1200")))
+	kyc := reasonsOf(a, ReasonKYCNotApproved)
+	if len(kyc) != 1 || kyc[0].Side != SideCredit || !strings.HasPrefix(kyc[0].Detail, "account 30:") {
+		t.Fatalf("KYC reasons = %+v, want one on recipient account 30", kyc)
+	}
+	if a.Score > 80 {
+		t.Fatalf("score = %d, want at most 80 (the risky recipient's)", a.Score)
+	}
+
+	// The same total, but only R$50 reaches that recipient: below the material amount for it.
+	b := policy.Assess(split(established(1), leg(established(2), "1450"), leg(risky, "50")))
+	if got := reasonsOf(b, ReasonKYCNotApproved); len(got) != 0 {
+		t.Fatalf("KYC reasons = %+v, want none for R$50", got)
+	}
+}
+
+func TestAssessSplitToTheSameOwnerIsInternal(t *testing.T) {
+	payer := established(1)
+	other := established(1)
+	other.AccountID = 11
+	a := DefaultPolicy(saoPaulo).Assess(split(payer, leg(other, "100")))
+	if a.Decision != Approved || len(reasonsOf(a, ReasonInternalTransfer)) != 1 {
+		t.Fatalf("assessment = %+v, want internal", a)
+	}
+}
+
+func TestSplitMovementValidate(t *testing.T) {
+	ok := split(established(1), leg(established(2), "60"), leg(established(3), "40"))
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid split rejected: %v", err)
+	}
+	wrongTotal := ok
+	wrongTotal.Amount = dec("99")
+	if wrongTotal.Validate() == nil {
+		t.Error("credits not adding up to the amount accepted")
+	}
+	twice := split(established(1), leg(established(2), "60"), leg(established(2), "40"))
+	if twice.Validate() == nil {
+		t.Error("the same recipient twice accepted")
+	}
+	both := ok
+	both.Credit = established(4)
+	if both.Validate() == nil {
+		t.Error("credit and credits together accepted")
+	}
+	zero := split(established(1), leg(established(2), "0"), leg(established(3), "40"))
+	if zero.Validate() == nil {
+		t.Error("zero credit accepted")
 	}
 }
