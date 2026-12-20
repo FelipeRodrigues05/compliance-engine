@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,6 +192,60 @@ func TestScreeningReviewAndPreApproval(t *testing.T) {
 	if err != nil || third.Decision == string(risk.Approved) {
 		t.Fatalf("second retry = %+v (%v), want held again", third, err)
 	}
+}
+
+func TestReleaseConsumesTheNamedPreApproval(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	recent := svc.now().Add(-48 * time.Hour)
+	payer := &events.ScreeningParty{AccountID: 10, UserID: 1, AccountOpenedAt: recent, Balance: dec("20000")}
+	payee := &events.ScreeningParty{AccountID: 20, UserID: 2, AccountOpenedAt: recent.AddDate(-1, 0, 0), Balance: dec("100")}
+
+	// Two identical movements held, then both approved: two pre-approvals for the same
+	// movement. (Approving the first before screening the second would let the second
+	// through on the first's approval.)
+	var cases []uuid.UUID
+	for range 2 {
+		d, err := svc.Screen(ctx, screeningRequest(t, "8500", payer, payee))
+		if err != nil || d.Decision != string(risk.Review) {
+			t.Fatalf("decision = %+v (%v), want REVIEW", d, err)
+		}
+		cases = append(cases, d.ScreeningID)
+	}
+	for _, id := range cases {
+		if _, err := svc.DecideReview(ctx, id, true, "backoffice", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Releasing the second case consumes its own approval, not the older one.
+	second := cases[1]
+	release := envelope(t, events.ScreeningRequested, events.ScreeningRequest{
+		Amount: dec("8500"), Debit: payer, Credit: payee, PreApprovalID: &second})
+	d, err := svc.Screen(ctx, release)
+	if err != nil || d.Decision != string(risk.Approved) {
+		t.Fatalf("release = %+v (%v), want APPROVED", d, err)
+	}
+	if !hasReasonDetail(d, risk.ReasonPreApproved, second.String()) {
+		t.Fatalf("release reasons = %+v, want the pre-approval of case %s", d.Reasons, second)
+	}
+
+	// A preApprovalId never approves a different movement.
+	first := cases[0]
+	other := envelope(t, events.ScreeningRequested, events.ScreeningRequest{
+		Amount: dec("8400"), Debit: payer, Credit: payee, PreApprovalID: &first})
+	if d, err := svc.Screen(ctx, other); err != nil || d.Decision == string(risk.Approved) {
+		t.Fatalf("different amount with preApprovalId = %+v (%v), want held", d, err)
+	}
+}
+
+func hasReasonDetail(d events.ScreeningDecision, code, detail string) bool {
+	for _, r := range d.Reasons {
+		if r.Code == code && strings.Contains(r.Detail, detail) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestVelocityCountsApprovedScreenings(t *testing.T) {

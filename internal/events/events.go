@@ -153,6 +153,10 @@ type ScreeningRequest struct {
 	Amount decimal.Decimal `json:"amount"`
 	Debit  *ScreeningParty `json:"debit"`
 	Credit *ScreeningParty `json:"credit"`
+	// PreApprovalID names the held case whose analyst approval the bank is executing. It is
+	// used first among the pre-approvals for this exact movement, so an identical movement
+	// made in the meantime cannot consume it. It never approves a different movement.
+	PreApprovalID *uuid.UUID `json:"preApprovalId,omitempty"`
 }
 
 // ScreeningReason explains part of a score.

@@ -340,8 +340,9 @@ func (q *Queries) InsertPreApproval(ctx context.Context, s Screening, expiresAt 
 }
 
 // LockPreApproval finds and locks an unused, unexpired pre-approval for exactly this
-// movement. It returns ErrNotFound when there is none.
-func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAccountID *int64, amount decimal.Decimal, now time.Time) (uuid.UUID, error) {
+// movement, preferring the one of case preferred when it is given and matches. It returns
+// ErrNotFound when there is none.
+func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAccountID *int64, amount decimal.Decimal, now time.Time, preferred *uuid.UUID) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := q.db.QueryRow(ctx, `
 		SELECT screening_id FROM pre_approvals
@@ -349,9 +350,9 @@ func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAcc
 		   AND debit_account_id IS NOT DISTINCT FROM $1
 		   AND credit_account_id IS NOT DISTINCT FROM $2
 		   AND amount = $3
-		 ORDER BY expires_at
+		 ORDER BY (screening_id = $5) IS TRUE DESC, expires_at
 		 LIMIT 1
-		 FOR UPDATE SKIP LOCKED`, debitAccountID, creditAccountID, amount, now).Scan(&id)
+		 FOR UPDATE SKIP LOCKED`, debitAccountID, creditAccountID, amount, now, preferred).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, ErrNotFound
 	}
