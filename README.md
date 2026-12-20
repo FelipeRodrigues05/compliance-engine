@@ -54,6 +54,13 @@ the bank** in real time, from the customer's history.
 Each side of a movement starts at 100 and loses points; the movement gets the lower side
 score. Rules live in [`internal/risk/policy.go`](internal/risk/policy.go) (pure, table-tested).
 
+**Split payments.** A request may carry `credits: [{accountId, userId, accountOpenedAt,
+balance, amount}, ...]` instead of `credit`: one payer, up to 20 recipients, amounts
+adding up to `amount`. The payer is scored on the whole amount (splitting a payment does
+not slip it under the COAF threshold) and each recipient on what it receives; the payment
+gets the lowest score and one decision. The recipients are stored in `screening_credits`,
+and an analyst's approval pre-approves only the same payer, total and split.
+
 | Rule | Side | Points |
 | ---- | ---- | ------ |
 | Both accounts belong to the same user (savings, investments) | both | score 100, approved |

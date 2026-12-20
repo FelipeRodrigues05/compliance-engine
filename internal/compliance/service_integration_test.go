@@ -239,6 +239,42 @@ func TestReleaseConsumesTheNamedPreApproval(t *testing.T) {
 	}
 }
 
+func TestSplitPaymentIsScreenedAndPreApprovedAsAWhole(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	recent := svc.now().Add(-48 * time.Hour)
+	payer := &events.ScreeningParty{AccountID: 10, UserID: 1, AccountOpenedAt: recent, Balance: dec("20000")}
+	shopA := events.ScreeningParty{AccountID: 20, UserID: 2, AccountOpenedAt: recent.AddDate(-1, 0, 0), Balance: dec("100")}
+	shopB := events.ScreeningParty{AccountID: 30, UserID: 3, AccountOpenedAt: recent.AddDate(-1, 0, 0), Balance: dec("100")}
+	splitRequest := func(a, b string, preApproval *uuid.UUID) events.Envelope {
+		return envelope(t, events.ScreeningRequested, events.ScreeningRequest{
+			Amount: dec(a).Add(dec(b)), Debit: payer, PreApprovalID: preApproval,
+			Credits: []events.ScreeningCredit{{ScreeningParty: shopA, Amount: dec(a)}, {ScreeningParty: shopB, Amount: dec(b)}}})
+	}
+
+	held, err := svc.Screen(ctx, splitRequest("5000", "3500", nil))
+	if err != nil || held.Decision != string(risk.Review) {
+		t.Fatalf("split = %+v (%v), want REVIEW", held, err)
+	}
+	stored, err := svc.GetScreening(ctx, held.ScreeningID)
+	if err != nil || len(stored.Credits) != 2 || stored.CreditAccountID != nil {
+		t.Fatalf("stored screening = %+v (%v), want two credits and no single credit", stored, err)
+	}
+	if _, err := svc.DecideReview(ctx, held.ScreeningID, true, "backoffice", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same total split differently is another movement: the approval does not apply.
+	if d, err := svc.Screen(ctx, splitRequest("6000", "2500", &held.ScreeningID)); err != nil || d.Decision == string(risk.Approved) {
+		t.Fatalf("different split = %+v (%v), want held", d, err)
+	}
+	// The approved split goes through, once.
+	released, err := svc.Screen(ctx, splitRequest("5000", "3500", &held.ScreeningID))
+	if err != nil || released.Decision != string(risk.Approved) || !hasReason(released, risk.ReasonPreApproved) {
+		t.Fatalf("release = %+v (%v), want APPROVED by pre-approval", released, err)
+	}
+}
+
 func hasReasonDetail(d events.ScreeningDecision, code, detail string) bool {
 	for _, r := range d.Reasons {
 		if r.Code == code && strings.Contains(r.Detail, detail) {

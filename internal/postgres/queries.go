@@ -1,10 +1,13 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -259,6 +262,54 @@ type Screening struct {
 	ReviewedBy      *string         `json:"reviewedBy"`
 	ReviewNote      *string         `json:"reviewNote"`
 	CreatedAt       time.Time       `json:"createdAt"`
+	// Recipients of a split payment; empty otherwise.
+	Credits []CreditLeg `json:"credits,omitempty"`
+}
+
+// CreditLeg is one recipient of a split payment.
+type CreditLeg struct {
+	AccountID int64           `json:"accountId"`
+	UserID    int64           `json:"userId"`
+	Amount    decimal.Decimal `json:"amount"`
+}
+
+// CreditsFingerprint identifies a split's recipients and amounts for pre-approval matching:
+// "accountId=amount" sorted by account and joined by ';'. Nil when there are none.
+func CreditsFingerprint(credits []CreditLeg) *string {
+	if len(credits) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(credits)
+	slices.SortFunc(sorted, func(a, b CreditLeg) int { return cmp.Compare(a.AccountID, b.AccountID) })
+	parts := make([]string, len(sorted))
+	for i, c := range sorted {
+		parts[i] = fmt.Sprintf("%d=%s", c.AccountID, c.Amount.StringFixed(2))
+	}
+	fingerprint := strings.Join(parts, ";")
+	return &fingerprint
+}
+
+// ScreeningCredits returns the recipients of a split screening, by account.
+func (q *Queries) ScreeningCredits(ctx context.Context, screeningID uuid.UUID) ([]CreditLeg, error) {
+	rows, err := q.db.Query(ctx, `
+		SELECT account_id, user_id, amount FROM screening_credits
+		 WHERE screening_id = $1 ORDER BY account_id`, screeningID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (CreditLeg, error) {
+		var c CreditLeg
+		err := r.Scan(&c.AccountID, &c.UserID, &c.Amount)
+		return c, err
+	})
+}
+
+func (q *Queries) withCredits(ctx context.Context, s Screening, err error) (Screening, error) {
+	if err != nil {
+		return s, err
+	}
+	s.Credits, err = q.ScreeningCredits(ctx, s.ID)
+	return s, err
 }
 
 const screeningColumns = `id, coalesce(correlation_id, ''), debit_account_id, debit_user_id, credit_account_id,
@@ -277,7 +328,8 @@ func scanScreening(row pgx.Row) (Screening, error) {
 
 // GetScreening returns a screening or ErrNotFound.
 func (q *Queries) GetScreening(ctx context.Context, id uuid.UUID) (Screening, error) {
-	return scanScreening(q.db.QueryRow(ctx, `SELECT `+screeningColumns+` FROM screenings WHERE id = $1`, id))
+	s, err := scanScreening(q.db.QueryRow(ctx, `SELECT `+screeningColumns+` FROM screenings WHERE id = $1`, id))
+	return q.withCredits(ctx, s, err)
 }
 
 // InsertScreening stores a decision made at s.CreatedAt. A REVIEW decision opens a
@@ -298,7 +350,18 @@ func (q *Queries) InsertScreening(ctx context.Context, s Screening) (Screening, 
 	if isUniqueViolation(err) {
 		return stored, ErrDuplicate
 	}
-	return stored, err
+	if err != nil {
+		return stored, err
+	}
+	for _, c := range s.Credits {
+		if _, err := q.db.Exec(ctx, `
+			INSERT INTO screening_credits (screening_id, account_id, user_id, amount) VALUES ($1, $2, $3, $4)`,
+			stored.ID, c.AccountID, c.UserID, c.Amount); err != nil {
+			return stored, err
+		}
+	}
+	stored.Credits = s.Credits
+	return stored, nil
 }
 
 // ErrDuplicate is returned when a row with the same id was stored concurrently.
@@ -312,7 +375,16 @@ func (q *Queries) ListPendingReviews(ctx context.Context, limit int) ([]Screenin
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Screening, error) { return scanScreening(r) })
+	cases, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Screening, error) { return scanScreening(r) })
+	if err != nil {
+		return nil, err
+	}
+	for i := range cases {
+		if cases[i], err = q.withCredits(ctx, cases[i], nil); err != nil {
+			return nil, err
+		}
+	}
+	return cases, nil
 }
 
 // DecideReview closes a pending case as APPROVED or REJECTED.
@@ -330,19 +402,21 @@ func (q *Queries) DecideReview(ctx context.Context, id uuid.UUID, status, review
 	return s, err
 }
 
-// InsertPreApproval lets the same movement through once until expiresAt.
+// InsertPreApproval lets the same movement through once until expiresAt. s.Credits must be
+// loaded for a split payment.
 func (q *Queries) InsertPreApproval(ctx context.Context, s Screening, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, `
-		INSERT INTO pre_approvals (screening_id, debit_account_id, credit_account_id, amount, expires_at)
-		VALUES ($1, $2, $3, $4, $5)`,
-		s.ID, s.DebitAccountID, s.CreditAccountID, s.Amount, expiresAt)
+		INSERT INTO pre_approvals (screening_id, debit_account_id, credit_account_id, amount, expires_at,
+		                           credits_fingerprint)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		s.ID, s.DebitAccountID, s.CreditAccountID, s.Amount, expiresAt, CreditsFingerprint(s.Credits))
 	return err
 }
 
 // LockPreApproval finds and locks an unused, unexpired pre-approval for exactly this
 // movement, preferring the one of case preferred when it is given and matches. It returns
 // ErrNotFound when there is none.
-func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAccountID *int64, amount decimal.Decimal, now time.Time, preferred *uuid.UUID) (uuid.UUID, error) {
+func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAccountID *int64, amount decimal.Decimal, now time.Time, preferred *uuid.UUID, creditsFingerprint *string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := q.db.QueryRow(ctx, `
 		SELECT screening_id FROM pre_approvals
@@ -350,9 +424,10 @@ func (q *Queries) LockPreApproval(ctx context.Context, debitAccountID, creditAcc
 		   AND debit_account_id IS NOT DISTINCT FROM $1
 		   AND credit_account_id IS NOT DISTINCT FROM $2
 		   AND amount = $3
+		   AND credits_fingerprint IS NOT DISTINCT FROM $6
 		 ORDER BY (screening_id = $5) IS TRUE DESC, expires_at
 		 LIMIT 1
-		 FOR UPDATE SKIP LOCKED`, debitAccountID, creditAccountID, amount, now, preferred).Scan(&id)
+		 FOR UPDATE SKIP LOCKED`, debitAccountID, creditAccountID, amount, now, preferred, creditsFingerprint).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, ErrNotFound
 	}
@@ -440,6 +515,6 @@ func (q *Queries) MarkProcessed(ctx context.Context, consumer string, eventID uu
 // Truncate empties every table. Tests only.
 func (q *Queries) Truncate(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, `TRUNCATE users, accounts, account_movements, kyc_records, aml_flags,
-		pre_approvals, screenings, outbox_events, processed_events`)
+		pre_approvals, screening_credits, screenings, outbox_events, processed_events`)
 	return err
 }

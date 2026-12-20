@@ -159,6 +159,10 @@ func (s *Service) Screen(ctx context.Context, request events.Envelope) (events.S
 	if req.Credit != nil {
 		screening.CreditAccountID, screening.CreditUserID = &req.Credit.AccountID, &req.Credit.UserID
 	}
+	for _, c := range req.Credits {
+		screening.Credits = append(screening.Credits,
+			postgres.CreditLeg{AccountID: c.AccountID, UserID: c.UserID, Amount: c.Amount})
+	}
 
 	err = s.store.InTx(ctx, func(q *postgres.Queries) error {
 		decision := assessment.Decision
@@ -166,7 +170,8 @@ func (s *Service) Screen(ctx context.Context, request events.Envelope) (events.S
 		if decision != risk.Approved {
 			// An analyst already approved this exact movement: let it through once. When the
 			// bank names the case it is executing, that case's approval is used first.
-			id, err := q.LockPreApproval(ctx, screening.DebitAccountID, screening.CreditAccountID, req.Amount, now, req.PreApprovalID)
+			id, err := q.LockPreApproval(ctx, screening.DebitAccountID, screening.CreditAccountID, req.Amount, now,
+				req.PreApprovalID, postgres.CreditsFingerprint(screening.Credits))
 			switch {
 			case err == nil:
 				preApproval, decision = id, risk.Approved
@@ -245,6 +250,13 @@ func (s *Service) movementOf(ctx context.Context, req events.ScreeningRequest, n
 			return m, err
 		}
 	}
+	for _, c := range req.Credits {
+		party, err := s.partyOf(ctx, c.ScreeningParty, now)
+		if err != nil {
+			return m, err
+		}
+		m.Credits = append(m.Credits, risk.CreditLeg{Party: *party, Amount: c.Amount})
+	}
 	return m, nil
 }
 
@@ -313,6 +325,10 @@ func (s *Service) DecideReview(ctx context.Context, id uuid.UUID, approve bool, 
 		var err error
 		decided, err = q.DecideReview(ctx, id, status, reviewer, note)
 		if err != nil {
+			return err
+		}
+		// A split payment's pre-approval matches its recipients too.
+		if decided.Credits, err = q.ScreeningCredits(ctx, id); err != nil {
 			return err
 		}
 		payload := events.ReviewDecidedPayload{
