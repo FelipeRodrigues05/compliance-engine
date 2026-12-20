@@ -10,7 +10,7 @@ the bank** in real time, from the customer's history.
   | Score  | Decision | What the bank does |
   | ------ | -------- | ------------------ |
   | 0–50   | `REJECTED` | Refuses the movement (HTTP 403). |
-  | 51–80  | `REVIEW`   | Refuses it for now (HTTP 409) and opens a case for a compliance analyst. Once approved, the customer's retry of the same movement goes through, once, within 24 h. |
+  | 51–80  | `REVIEW`   | Refuses it for now and opens a case for a compliance analyst. The bank keeps the request (HTTP 202) and, once the case is approved, executes it with the case id as `preApprovalId`: the same movement goes through, once, within 24 h. |
   | 81–100 | `APPROVED` | Moves the money. |
 
   No answer within 2 s (engine down, overloaded or failing) means **no**: the bank fails
@@ -130,7 +130,7 @@ curl -s -X POST localhost:8000/compliance/reviews/<case-id>/approve -H "Authoriz
 | `HTTP_ADDR` | `:8090` | |
 | `RISK_REJECT_MAX` / `RISK_REVIEW_MAX` | `50` / `80` | Score bands |
 | `RISK_TIMEZONE` | `America/Sao_Paulo` | "Today" and "night" |
-| `PRE_APPROVAL_TTL` | `24h` | How long an approved case waits for the retry |
+| `PRE_APPROVAL_TTL` | `24h` | How long an approved case waits for the bank to execute the movement |
 | `SCREENING_CONCURRENCY` | `16` | Screening requests decided at once |
 | `SCREENING_MAX_AGE` | `10s` | Older requests are dropped (the bank gave up on them) |
 | `EVENT_CONCURRENCY` / `EVENT_MAX_ATTEMPTS` | `4` / `3` | Bank events; then dead-lettered |

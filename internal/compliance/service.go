@@ -164,8 +164,9 @@ func (s *Service) Screen(ctx context.Context, request events.Envelope) (events.S
 		decision := assessment.Decision
 		var preApproval uuid.UUID
 		if decision != risk.Approved {
-			// An analyst already approved this exact movement: let it through once.
-			id, err := q.LockPreApproval(ctx, screening.DebitAccountID, screening.CreditAccountID, req.Amount, now)
+			// An analyst already approved this exact movement: let it through once. When the
+			// bank names the case it is executing, that case's approval is used first.
+			id, err := q.LockPreApproval(ctx, screening.DebitAccountID, screening.CreditAccountID, req.Amount, now, req.PreApprovalID)
 			switch {
 			case err == nil:
 				preApproval, decision = id, risk.Approved
@@ -299,9 +300,9 @@ func (s *Service) PendingReviews(ctx context.Context, limit int) ([]postgres.Scr
 	return s.store.Q().ListPendingReviews(ctx, limit)
 }
 
-// DecideReview closes a case. Approving it lets the customer's retry of the same
-// movement through once within the pre-approval window; the original attempt was
-// already refused and does not resume.
+// DecideReview closes a case. Approving it lets the same movement through once within the
+// pre-approval window: the bank executes the request it kept for the case and names it as
+// preApprovalId (a customer's retry of the same movement also matches).
 func (s *Service) DecideReview(ctx context.Context, id uuid.UUID, approve bool, reviewer, note string) (postgres.Screening, error) {
 	status := "REJECTED"
 	if approve {
